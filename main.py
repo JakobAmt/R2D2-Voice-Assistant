@@ -78,8 +78,13 @@ class Robot:
         name = timer.finished()
         if name:
             print(f"Timer finished: {name}")
-            self.state.set("alarm", f"Timer done!\n{name}\n\nPress to stop")
-            self.wait(20)
+            self.state.set("alarm", f"Timer done!\n{name}\nSay Hey R2-D2\nto stop")
+            self.mic.flush()
+            self.wake_word.reset()
+            end = time.monotonic() + 20
+            while time.monotonic() < end and not self.button_pressed():
+                if self.wake_word.heard(self.mic.get()):
+                    break
             self.mic.flush()
             self.wake_word.reset()
             return True

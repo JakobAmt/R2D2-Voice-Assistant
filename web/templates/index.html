@@ -52,8 +52,22 @@
             <div class="card">
                 <h2>Controls</h2>
                 <div class="button-grid">
+                    <button class="btn" id="talkButton" onclick="pressButton()">Talk to R2</button>
                     <button class="btn btn-danger" onclick="resetMemory()">Reset Memory</button>
                 </div>
+            </div>
+
+            <!-- LED settings -->
+            <div class="card">
+                <h2>LED Settings</h2>
+                <label class="stat-row">Idle <input type="color" data-led="standby"></label>
+                <label class="stat-row">Listening <input type="color" data-led="listening"></label>
+                <label class="stat-row">Thinking <input type="color" data-led="processing"></label>
+                <label class="stat-row">Answering <input type="color" data-led="speaking"></label>
+                <label class="stat-row">Brightness <input type="range" min="5" max="100" step="5" data-led="brightness"></label>
+                <label class="stat-row">Idle breath (slower &rarr;) <input type="range" min="2" max="15" step="1" data-led="breathing"></label>
+                <label class="stat-row">Colour fade (slower &rarr;) <input type="range" min="0.1" max="3" step="0.1" data-led="fade"></label>
+                <button class="btn" onclick="resetLed()">Default LED Settings</button>
             </div>
 
             <!-- Clock -->
@@ -89,6 +103,11 @@
                     badge.textContent = data.status.toUpperCase();
                     badge.className = 'status-badge ' + data.status;
 
+                    const idle = data.status === 'standby';
+                    const talk = document.getElementById('talkButton');
+                    talk.textContent = idle ? 'Talk to R2' : data.status === 'speaking' ? 'Skip' : 'Stop';
+                    talk.disabled = data.status === 'starting';
+
                     // System stats
                     document.getElementById('cpuTemp').textContent = data.cpu_temp + '°C';
                     document.getElementById('cpuUsage').textContent = data.cpu_usage + '%';
@@ -123,6 +142,31 @@
                     }
                 });
         }
+
+        function pressButton() {
+            fetch('/api/button', { method: 'POST' }).then(() => setTimeout(updateStatus, 300));
+        }
+
+        const ledInputs = document.querySelectorAll('[data-led]');
+
+        function showLed(values) {
+            ledInputs.forEach(input => input.value = values[input.dataset.led]);
+        }
+
+        function resetLed() {
+            fetch('/api/led/reset', { method: 'POST' }).then(r => r.json()).then(showLed);
+        }
+
+        ledInputs.forEach(input => input.addEventListener('change', () => {
+            const value = input.type === 'range' ? Number(input.value) : input.value;
+            fetch('/api/led', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ [input.dataset.led]: value })
+            }).then(r => r.json()).then(showLed);
+        }));
+
+        fetch('/api/led').then(r => r.json()).then(showLed);
 
         function updateClock() {
     fetch('/api/clock')

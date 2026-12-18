@@ -170,3 +170,10 @@ h2 {
 .log-message { color: #e0e0e0; }
 
 .empty { color: #444; font-style: italic; font-size: 0.85rem; }
+/* Talk button and LED settings */
+#talkButton { background: #2e7d32; color: white; }
+.btn:disabled { opacity: 0.4; cursor: default; }
+label.stat-row { align-items: center; }
+label.stat-row input[type="color"] { width: 48px; height: 26px; padding: 0; border: 1px solid #1e3a5f; background: none; cursor: pointer; }
+label.stat-row input[type="range"] { width: 45%; accent-color: #4fc3f7; }
+label.stat-row + .btn { margin-top: 14px; background: #1e3a5f; color: #4fc3f7; }

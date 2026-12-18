@@ -16,6 +16,7 @@ from config import (BUTTON_PIN, CHAT_MEMORY, MAX_NOT_UNDERSTOOD, SILENCE_TIMEOUT
                     SPEAKER_ENABLED)
 from core import brain, commands
 from core.listen import Mic, Speech, WakeWord
+from core.settings import Settings
 from core.state import State
 from hardware.led import Led
 from hardware.oled import Oled, make_pages
@@ -23,10 +24,25 @@ from skills import timer
 from web import server
 
 
+def explain(error):
+    """Turns an error into something useful for the small screen."""
+    code = getattr(error, "code", None)          # set by Gemini errors
+    if code == 402:
+        return "My Gemini credits are empty. I can still do time, weather and timers."
+    if code == 429:
+        return "Too many questions for Gemini. Try again in a minute."
+    if code in (401, 403):
+        return "Gemini refused my API key."
+    if code:
+        return f"Gemini has a problem (error {code})."
+    return "I can't get online. Check the internet."
+
+
 class Robot:
     def __init__(self):
         self.state = State()
-        self.led = Led(self.state)
+        self.settings = Settings()
+        self.led = Led(self.state, self.settings)
         self.oled = Oled(self.state)
         self.led.start()
         self.oled.start()
@@ -37,7 +53,7 @@ class Robot:
         self.mic = None
 
     def start(self):
-        server.start(self.state)
+        server.start(self.state, self.settings, self.led, self.pressed.set)
         self.wake_word = WakeWord()
         self.speech = Speech()
         self.mic = Mic()
@@ -171,7 +187,7 @@ class Robot:
                 if not self.mic.is_alive():
                     raise
                 print(f"Error: {e!r}")
-                self.show("error", "I can't reach my brain. Check the internet.")
+                self.show("error", explain(e))
 
     def close(self):
         if self.mic:

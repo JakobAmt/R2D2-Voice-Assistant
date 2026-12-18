@@ -5,11 +5,11 @@ An R2D2-inspired AI voice assistant running on a Raspberry Pi 5, housed inside a
 ## Features
 
 - **Voice interaction** — speech recognition and natural language responses powered by Google Gemini
-- **Text-to-speech** — character voice via ElevenLabs multilingual v2
+- **Text-to-speech** — ElevenLabs voice, off until the robot has a speaker
 - **OLED display** — 0.96" SSD1306 (I2C) showing clock, animations, and status
 - **LED indicators** — GPIO-driven lighting for visual feedback
 - **Skills** — modular add-ons including weather (OpenWeatherMap) and timers
-- **Web dashboard** — Flask app on port 5000 showing system stats, clock, weather, and conversation log
+- **Web dashboard** — Flask app on port 5000 showing system stats, clock, weather, chat and LED settings
 - **Standby/idle mode** with looping animations
 
 ## Hardware
@@ -45,7 +45,7 @@ Key dependencies:
 
 ### Configuration
 
-Create a `.env` or edit `config.py` with your API keys:
+Copy `.env.example` to `.env` and add your API keys there. Never put keys in `config.py`:
 - Google Gemini API key
 - ElevenLabs API key
 - OpenWeatherMap API key

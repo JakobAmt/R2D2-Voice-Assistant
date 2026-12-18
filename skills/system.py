@@ -1,4 +1,16 @@
+import socket
+
 import psutil
+
+
+def ip_address():
+    """This Pi's address on the home network, or None."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("10.255.255.255", 1))     # sends nothing, only picks a network
+            return s.getsockname()[0]
+        except OSError:
+            return None
 
 
 def stats():

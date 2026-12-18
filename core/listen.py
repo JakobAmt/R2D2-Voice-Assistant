@@ -1,11 +1,14 @@
 """Microphone, wake word and speech-to-text."""
 import queue
+import re
+import select
+import subprocess
 import tempfile
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
-import pyaudio
 import sherpa_onnx
 import speech_recognition as sr
 
@@ -27,34 +30,90 @@ KEYWORDS = """\
 """
 
 
+def find_mic():
+    """Returns (name, ALSA device, sample rate) of the first USB mic, or None."""
+    for path in sorted(Path("/proc/asound").glob("card*/stream0")):
+        try:
+            text = path.read_text()
+        except OSError:
+            continue
+        name, _, capture = text.partition("Capture:")
+        if capture:
+            rates = " ".join(re.findall(r"Rates: (.*)", capture))
+            rate = 44100 if "44100" in rates or "continuous" in rates else 48000
+            card = path.parent.name.removeprefix("card")
+            return name.split(" at ")[0].strip(), f"plughw:{card},0", rate
+    return None
+
+
 class Mic(threading.Thread):
-    """Reads the USB mic all the time and hands out 0.1 s pieces at 16 kHz."""
+    """Reads the USB mic all the time and hands out 0.1 s pieces at 16 kHz.
+    The recording runs in its own small program (arecord), so it can be
+    restarted if the mic stops sending sound or is unplugged."""
 
     def __init__(self):
         super().__init__(daemon=True)
-        self.pa = pyaudio.PyAudio()
-        info = self._find()
-        self.rate = int(info["defaultSampleRate"])
-        self.chunk = self.rate // 10
-        self.source = self.pa.open(
-            format=pyaudio.paInt16, channels=1, rate=self.rate, input=True,
-            input_device_index=info["index"], frames_per_buffer=self.chunk)
         self.pieces = queue.Queue(maxsize=50)
         self.running = True
+        self.working = False
+        self.recorder = None
+
+    def run(self):
+        problem = None
+        while self.running:
+            try:
+                new_problem = self._record()
+            except Exception as e:
+                new_problem = f"{e!r}."
+            self.working = False
+            if self.running:
+                if new_problem != problem:
+                    print(f"Mic: {new_problem.rstrip('.')}. Trying again...")
+                problem = new_problem
+                time.sleep(1)
+
+    def _record(self):
+        """Records until something goes wrong, then says what."""
+        mic = find_mic()
+        if mic is None:
+            return "no USB mic found."
+        name, device, rate = mic
+        self._prepare(rate)
+        size = rate // 10 * 2                    # bytes in 0.1 seconds
+        self.recorder = subprocess.Popen(
+            ["arecord", "-q", "-D", device, "-f", "S16_LE", "-c", "1", "-r", str(rate),
+             "-t", "raw", "--buffer-time=500000", "--period-time=50000"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, start_new_session=True)
+        pipe = self.recorder.stdout
+        data = b""
+        try:
+            while self.running:
+                if not select.select([pipe], [], [], 2)[0]:
+                    return "stopped sending sound."
+                new = pipe.read(size - len(data))
+                if not new:
+                    error = self.recorder.stderr.read().decode(errors="replace").strip()
+                    return error.split("\n")[-1] or "the recording stopped."
+                data += new
+                if len(data) == size:
+                    if not self.working:
+                        print(f"Mic: {name} at {rate} Hz")
+                        self.working = True
+                    self._add(self._to_16k(data))
+                    data = b""
+        finally:
+            self.recorder.kill()
+            self.recorder.wait()
+            pipe.close()
+            self.recorder.stderr.close()
+
+    def _prepare(self, rate):
         # Low-pass filter, so high sounds don't turn into noise at 16 kHz
         n = np.arange(-40, 41)
-        cut = 2 * 7200 / self.rate
+        cut = 2 * 7200 / rate
         self.fir = (cut * np.sinc(cut * n) * np.hamming(81)).astype(np.float32)
         self.tail = np.zeros(81, dtype=np.float32)
-        self.where = np.arange(RATE // 10) * self.rate / RATE
-        print(f"Mic: {info['name']} at {self.rate} Hz")
-
-    def _find(self):
-        for i in range(self.pa.get_device_count()):
-            info = self.pa.get_device_info_by_index(i)
-            if info["maxInputChannels"] > 0 and "USB" in info["name"]:
-                return info
-        return self.pa.get_default_input_device_info()
+        self.where = np.arange(RATE // 10) * rate / RATE
 
     def _to_16k(self, raw):
         x = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768
@@ -63,36 +122,31 @@ class Mic(threading.Thread):
         smooth = np.convolve(x, self.fir, "valid")
         return np.interp(self.where, np.arange(len(smooth)), smooth).astype(np.float32)
 
-    def run(self):
-        while self.running:
+    def _add(self, piece):
+        if self.pieces.full():
             try:
-                piece = self._to_16k(self.source.read(self.chunk, exception_on_overflow=False))
-            except Exception as e:
-                if self.running:
-                    print(f"Mic error: {e}")
-                return
-            if self.pieces.full():
-                try:
-                    self.pieces.get_nowait()     # drop the oldest sound
-                except queue.Empty:
-                    pass
-            self.pieces.put(piece)
+                self.pieces.get_nowait()         # drop the oldest sound
+            except queue.Empty:
+                pass
+        self.pieces.put(piece)
 
     def get(self):
+        """Returns the next piece of sound, or silence if the mic isn't working."""
         try:
-            return self.pieces.get(timeout=3)
+            return self.pieces.get(timeout=0.5)
         except queue.Empty:
-            raise RuntimeError("No sound from the microphone. Is it plugged in?")
+            return np.zeros(RATE // 10, dtype=np.float32)
 
     def flush(self):
-        while not self.pieces.empty():
-            self.pieces.get_nowait()
+        while True:
+            try:
+                self.pieces.get_nowait()
+            except queue.Empty:
+                return
 
     def close(self):
         self.running = False
-        self.join(timeout=1)
-        self.source.close()
-        self.pa.terminate()
+        self.join(timeout=3)
 
 
 class WakeWord:

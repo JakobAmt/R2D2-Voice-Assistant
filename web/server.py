@@ -1,4 +1,5 @@
 import logging
+import queue
 import threading
 
 from flask import Flask, jsonify, render_template, request
@@ -7,8 +8,9 @@ from config import WEB_PORT
 from skills import system, timer, weather
 
 
-def start(state, settings, led, press_button):
+def start(robot):
     """Runs the dashboard in the background."""
+    state, settings, led = robot.state, robot.settings, robot.led
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     app = Flask(__name__)
 
@@ -18,7 +20,7 @@ def start(state, settings, led, press_button):
 
     @app.route("/api/status")
     def status():
-        return jsonify({**state.for_dashboard(), **system.stats()})
+        return jsonify({**state.for_dashboard(), **system.stats(), "mic": robot.mic.working})
 
     @app.route("/api/clock")
     def clock():
@@ -35,7 +37,19 @@ def start(state, settings, led, press_button):
 
     @app.route("/api/button", methods=["POST"])
     def button():
-        press_button()                           # same as the real button
+        robot.pressed.set()                      # same as the real button
+        return jsonify({"success": True})
+
+    @app.route("/api/chat", methods=["POST"])
+    def chat():
+        text = str(request.get_json().get("message", "")).strip()[:500]
+        if not text:
+            return jsonify({"success": False}), 400
+        try:
+            robot.typed.put_nowait(text)
+        except queue.Full:
+            return jsonify({"success": False}), 429
+        state.ask(text)                          # show it straight away
         return jsonify({"success": True})
 
     @app.route("/api/led")

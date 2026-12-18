@@ -33,6 +33,10 @@
                     <span>Uptime</span>
                     <span id="uptime">--</span>
                 </div>
+                <div class="stat-row">
+                    <span>Microphone</span>
+                    <span id="mic">--</span>
+                </div>
             </div>
 
             <!-- Last Interaction -->
@@ -85,10 +89,14 @@
 
             <!-- Conversation Log -->
             <div class="card full-width">
-                <h2>Conversation Log</h2>
+                <h2>Chat</h2>
                 <div class="log" id="conversationLog">
                     <p class="empty">No conversation yet...</p>
                 </div>
+                <form class="chat-form" id="chatForm">
+                    <input id="chatInput" maxlength="500" autocomplete="off" placeholder="Write to R2...">
+                    <button class="btn" id="sendButton">Send</button>
+                </form>
             </div>
         </div>
     </div>
@@ -118,27 +126,59 @@
                     document.getElementById('lastCommand').textContent = data.last_command || 'None';
                     document.getElementById('lastResponse').textContent = data.last_response || 'None';
 
-                    // Conversation log
-                    const log = document.getElementById('conversationLog');
-                    if (data.conversation_history.length > 0) {
-                        log.innerHTML = data.conversation_history.map(entry => `
-                            <div class="log-entry ${entry.role}">
-                                <span class="log-time">${entry.time}</span>
-                                <span class="log-role">${entry.role === 'user' ? '👤' : '🤖'}</span>
-                                <span class="log-message">${entry.message}</span>
-                            </div>
-                        `).join('');
-                        log.scrollTop = log.scrollHeight;
-                    }
+                    document.getElementById('mic').textContent = data.mic ? 'OK' : 'Not working';
+                    showChat(data.conversation_history);
+                    const last = data.conversation_history.at(-1);
+                    busy = data.status !== 'standby' || last?.time === '...';
                 });
         }
+
+        let busy = true;
+        let shownChat = '';
+
+        function showChat(chat) {
+            if (JSON.stringify(chat) === shownChat) return;
+            shownChat = JSON.stringify(chat);
+            const log = document.getElementById('conversationLog');
+            log.replaceChildren(...chat.map(entry => {
+                const row = document.createElement('div');
+                row.className = 'log-entry ' + entry.role;
+                const icon = { user: '👤', assistant: '🤖', error: '⚠️' }[entry.role];
+                for (const [name, text] of [['time', entry.time], ['role', icon], ['message', entry.message]]) {
+                    const part = document.createElement('span');
+                    part.className = 'log-' + name;
+                    part.textContent = text;
+                    row.append(part);
+                }
+                return row;
+            }));
+            if (!chat.length) log.innerHTML = '<p class="empty">No conversation yet...</p>';
+            log.scrollTop = log.scrollHeight;
+        }
+
+        document.getElementById('chatForm').addEventListener('submit', event => {
+            event.preventDefault();
+            const input = document.getElementById('chatInput');
+            const message = input.value.trim();
+            if (!message) return;
+            fetch('/api/chat', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ message })
+            }).then(r => {
+                if (!r.ok) throw new Error('busy');
+                input.value = '';
+                input.placeholder = 'Write to R2...';
+            }).catch(() => { input.placeholder = "Couldn't send that. Try again."; input.value = ''; })
+              .finally(updateStatus);
+        });
 
         function resetMemory() {
             fetch('/api/reset_memory', { method: 'POST' })
                 .then(r => r.json())
                 .then(data => {
                     if (data.success) {
-                        document.getElementById('conversationLog').innerHTML = '<p class="empty">Memory reset.</p>';
+                        updateStatus();
                     }
                 });
         }
@@ -192,9 +232,12 @@
         setInterval(updateWeather, 600000);
 
 
-        // Update every 2 seconds
+        // Update every 2 seconds, or faster while something is happening
         updateStatus();
-        setInterval(updateStatus, 2000);
+        let ticks = 0;
+        setInterval(() => {
+            if (busy || ++ticks % 4 === 0) updateStatus();
+        }, 500);
     </script>
 </body>
 </html>

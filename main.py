@@ -2,6 +2,7 @@
 import os
 os.environ.setdefault("GPIOZERO_PIN_FACTORY", "lgpio")
 
+import queue
 import signal
 import sys
 import threading
@@ -50,14 +51,15 @@ class Robot:
         self.button = Button(BUTTON_PIN, pull_up=True, bounce_time=0.05)
         self.button.when_pressed = self.pressed.set
         self.worker = ThreadPoolExecutor(max_workers=4)
+        self.typed = queue.Queue(maxsize=5)      # messages from the dashboard
         self.mic = None
 
     def start(self):
-        server.start(self.state, self.settings, self.led, self.pressed.set)
         self.wake_word = WakeWord()
         self.speech = Speech()
         self.mic = Mic()
         self.mic.start()
+        server.start(self)
 
     # --- Small helpers ---
     def button_pressed(self):
@@ -66,11 +68,17 @@ class Robot:
             return True
         return False
 
-    def wait(self, seconds):
+    def next_typed(self):
+        try:
+            return self.typed.get_nowait()
+        except queue.Empty:
+            return None
+
+    def wait(self, seconds, typing_stops=False):
         """Waits, but returns True straight away if the button is pressed."""
         end = time.monotonic() + seconds
         while time.monotonic() < end:
-            if self.button_pressed():
+            if self.button_pressed() or typing_stops and not self.typed.empty():
                 return True
             time.sleep(0.02)
         return False
@@ -84,10 +92,10 @@ class Robot:
         return future.result()
 
     def show(self, status, text):
-        """Shows text page by page. The button skips the rest."""
+        """Shows text page by page. The button or a new message skips the rest."""
         for page in make_pages(text):
             self.state.set(status, page)
-            if self.wait(max(2.5, len(page) * 0.07)):
+            if self.wait(max(2.5, len(page) * 0.07), typing_stops=True):
                 return
 
     def check_timers(self):
@@ -98,7 +106,7 @@ class Robot:
             self.mic.flush()
             self.wake_word.reset()
             end = time.monotonic() + 20
-            while time.monotonic() < end and not self.button_pressed():
+            while time.monotonic() < end and not self.button_pressed() and self.typed.empty():
                 if self.wake_word.heard(self.mic.get()):
                     break
             self.mic.flush()
@@ -118,6 +126,13 @@ class Robot:
                 self.state.set("standby")
             if self.state.history and time.monotonic() - self.state.last_chat > CHAT_MEMORY:
                 self.state.clear_chat()
+            text = self.next_typed()
+            if text:
+                print(f"Typed: {text}")
+                self.respond(text)
+                self.state.set("standby")
+                self.wake_word.reset()
+                self.mic.flush()
             if self.button_pressed():
                 return ()
             recent.append(self.mic.get())
@@ -128,6 +143,27 @@ class Robot:
     def think(self, text):
         answer = commands.handle(text)
         return answer if answer is not None else brain.ask(text, self.state.get_chat())
+
+    def respond(self, text):
+        """Answers one question. Returns False when the chat is over."""
+        self.state.set("processing")
+        if commands.is_goodbye(text):
+            self.show("speaking", "Always! I'm here to help.")
+            self.state.clear_chat()
+            return False
+        self.state.ask(text)
+        try:
+            reply = self.background(self.think, text)
+        except Exception as e:
+            print(f"Error: {e!r}")
+            self.state.add_chat(text, explain(e), failed=True)
+            self.show("error", explain(e))
+            return False
+        if reply is None:                        # cancelled with the button
+            self.state.ask(None)
+            return False
+        self.answer(text, reply)
+        return True
 
     def answer(self, question, reply):
         print(f"Robot: {reply}")
@@ -146,33 +182,32 @@ class Robot:
         while True:
             self.state.set("listening", hint)
             samples = self.speech.record(
-                self.mic, SILENCE_TIMEOUT, lambda: self.button_pressed() or timer.due(), earlier)
+                self.mic, SILENCE_TIMEOUT,
+                lambda: self.button_pressed() or timer.due() or not self.typed.empty(), earlier)
             earlier = ()
-            if samples is None:
-                return                           # silence, button or timer: back to idle
 
-            self.state.set("processing")
-            text = self.background(self.speech.to_text, samples)
-            if text is None:
-                return
-            print(f"You: {text or '(not understood)'}")
-            if not text:
-                misses += 1
-                if misses >= MAX_NOT_UNDERSTOOD:
+            text = self.next_typed()
+            if text:
+                print(f"Typed: {text}")
+            elif samples is None:
+                return                           # silence, button or timer: back to idle
+            else:
+                self.state.set("processing")
+                text = self.background(self.speech.to_text, samples)
+                if text is None:
                     return
-                hint = "Say that again?"
-                self.mic.flush()
-                continue
+                print(f"You: {text or '(not understood)'}")
+                if not text:
+                    misses += 1
+                    if misses >= MAX_NOT_UNDERSTOOD:
+                        return
+                    hint = "Say that again?"
+                    self.mic.flush()
+                    continue
 
             misses, hint = 0, ""
-            if commands.is_goodbye(text):
-                self.show("speaking", "Always! I'm here to help.")
-                self.state.clear_chat()
+            if not self.respond(text):
                 return
-            reply = self.background(self.think, text)
-            if reply is None:
-                return
-            self.answer(text, reply)
             self.mic.flush()                     # ignore sound from while it answered
 
     def run(self):
@@ -184,8 +219,6 @@ class Robot:
             try:
                 self.conversation(earlier)
             except Exception as e:
-                if not self.mic.is_alive():
-                    raise
                 print(f"Error: {e!r}")
                 self.show("error", explain(e))
 

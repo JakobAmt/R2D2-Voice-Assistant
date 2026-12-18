@@ -5,7 +5,7 @@ from datetime import datetime
 
 from PIL import Image, ImageDraw, ImageFont
 
-from config import BASE_DIR
+from config import BASE_DIR, WEB_PORT
 from skills import system
 
 WIDTH, HEIGHT = 128, 64
@@ -73,8 +73,12 @@ def draw_clock():
 
 def draw_info():
     s = system.stats()
-    return draw_text(f"Temp: {s['cpu_temp']} C\nUptime: {s['uptime']}\n"
-                     f"CPU: {s['cpu_usage']:.0f} %\nRAM: {s['memory_usage']:.0f} %")
+    ip = system.ip_address()
+    address = f"{ip}:{WEB_PORT}" if ip else "No network"
+    if SMALL.getlength(address) > WIDTH:
+        address = ip
+    return draw_text(f"{address}\nTemp: {s['cpu_temp']} C\nUptime: {s['uptime']}\n"
+                     f"CPU {min(s['cpu_usage'], 99):.0f}% RAM {s['memory_usage']:.0f}%")
 
 
 def load_animations():

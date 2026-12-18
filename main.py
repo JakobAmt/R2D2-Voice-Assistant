@@ -1,14 +1,197 @@
+"""Starts the whole robot: LED, OLED, button, dashboard and voice."""
+import os
+os.environ.setdefault("GPIOZERO_PIN_FACTORY", "lgpio")
+
+import signal
 import sys
-from speech import wake_word_listener
-from led import cleanup
+import threading
+import time
+import traceback
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+
+from gpiozero import Button
+
+from config import (BUTTON_PIN, CHAT_MEMORY, MAX_NOT_UNDERSTOOD, SILENCE_TIMEOUT,
+                    SPEAKER_ENABLED)
+from core import brain, commands
+from core.listen import Mic, Speech, WakeWord
+from core.state import State
+from hardware.led import Led
+from hardware.oled import Oled, make_pages
+from skills import timer
+from web import server
+
+
+class Robot:
+    def __init__(self):
+        self.state = State()
+        self.led = Led(self.state)
+        self.oled = Oled(self.state)
+        self.led.start()
+        self.oled.start()
+        self.pressed = threading.Event()
+        self.button = Button(BUTTON_PIN, pull_up=True, bounce_time=0.05)
+        self.button.when_pressed = self.pressed.set
+        self.worker = ThreadPoolExecutor(max_workers=4)
+        self.mic = None
+
+    def start(self):
+        server.start(self.state)
+        self.wake_word = WakeWord()
+        self.speech = Speech()
+        self.mic = Mic()
+        self.mic.start()
+
+    # --- Small helpers ---
+    def button_pressed(self):
+        if self.pressed.is_set():
+            self.pressed.clear()
+            return True
+        return False
+
+    def wait(self, seconds):
+        """Waits, but returns True straight away if the button is pressed."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if self.button_pressed():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def background(self, job, *args):
+        """Runs a slow job. Returns None if the button cancels it."""
+        future = self.worker.submit(job, *args)
+        while not future.done():
+            if self.wait(0.05):
+                return None
+        return future.result()
+
+    def show(self, status, text):
+        """Shows text page by page. The button skips the rest."""
+        for page in make_pages(text):
+            self.state.set(status, page)
+            if self.wait(max(2.5, len(page) * 0.07)):
+                return
+
+    def check_timers(self):
+        name = timer.finished()
+        if name:
+            print(f"Timer finished: {name}")
+            self.state.set("alarm", f"Timer done!\n{name}\n\nPress to stop")
+            self.wait(20)
+            self.mic.flush()
+            self.wake_word.reset()
+            return True
+        return False
+
+    # --- Idle: wait for the wake word or the button ---
+    def idle(self):
+        self.state.set("standby")
+        self.wake_word.reset()
+        self.mic.flush()
+        self.pressed.clear()
+        recent = deque(maxlen=3)                 # the last 0.3 s of sound
+        while True:
+            if self.check_timers():
+                self.state.set("standby")
+            if self.state.history and time.monotonic() - self.state.last_chat > CHAT_MEMORY:
+                self.state.clear_chat()
+            if self.button_pressed():
+                return ()
+            recent.append(self.mic.get())
+            if self.wake_word.heard(recent[-1]):
+                return tuple(recent)
+
+    # --- One question and its answer ---
+    def think(self, text):
+        answer = commands.handle(text)
+        return answer if answer is not None else brain.ask(text, self.state.get_chat())
+
+    def answer(self, question, reply):
+        print(f"Robot: {reply}")
+        self.state.add_chat(question, reply)
+        voice = None
+        if SPEAKER_ENABLED:
+            from hardware.audio import speak_text
+            voice = self.worker.submit(speak_text, reply)
+        self.show("speaking", reply)
+        if voice:
+            voice.result()
+
+    def conversation(self, earlier):
+        misses = 0
+        hint = ""
+        while True:
+            self.state.set("listening", hint)
+            samples = self.speech.record(
+                self.mic, SILENCE_TIMEOUT, lambda: self.button_pressed() or timer.due(), earlier)
+            earlier = ()
+            if samples is None:
+                return                           # silence, button or timer: back to idle
+
+            self.state.set("processing")
+            text = self.background(self.speech.to_text, samples)
+            if text is None:
+                return
+            print(f"You: {text or '(not understood)'}")
+            if not text:
+                misses += 1
+                if misses >= MAX_NOT_UNDERSTOOD:
+                    return
+                hint = "Say that again?"
+                self.mic.flush()
+                continue
+
+            misses, hint = 0, ""
+            if commands.is_goodbye(text):
+                self.show("speaking", "Always! I'm here to help.")
+                self.state.clear_chat()
+                return
+            reply = self.background(self.think, text)
+            if reply is None:
+                return
+            self.answer(text, reply)
+            self.mic.flush()                     # ignore sound from while it answered
+
+    def run(self):
+        self.start()
+        print('Ready. Say "Hey R2-D2" or press the button.')
+        while True:
+            earlier = self.idle()
+            print("Listening...")
+            try:
+                self.conversation(earlier)
+            except Exception as e:
+                if not self.mic.is_alive():
+                    raise
+                print(f"Error: {e!r}")
+                self.show("error", "I can't reach my brain. Check the internet.")
+
+    def close(self):
+        if self.mic:
+            self.mic.close()
+        self.oled.close()
+        self.led.close()
+        self.button.close()
+
+
+def stop(*_):
+    raise KeyboardInterrupt
+
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, stop)
+    robot, code = None, 0
     try:
-        wake_word_listener()
-    except Exception as e:
-        print(f"Error: {e}")
+        robot = Robot()
+        robot.run()
     except KeyboardInterrupt:
-        print("\nExiting...")
-    finally:
-        cleanup()
-        sys.exit(0)
+        print("\nShutting down.")
+    except Exception:
+        traceback.print_exc()
+        code = 1
+    if robot:
+        robot.close()
+    sys.stdout.flush()
+    os._exit(code)                               # don't wait for a slow web request

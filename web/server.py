@@ -1,40 +1,38 @@
-from flask import Flask, render_template, jsonify, request
-import sys
-import os
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from state import get_state, get_system_stats, reset_history
-from skills import weather
-from skills.timer import get_time_raw, get_date_raw
+import logging
+import threading
 
-app = Flask(__name__)
+from flask import Flask, jsonify, render_template
 
-@app.route('/')
-def index():
-    return render_template('index.html')
+from config import WEB_PORT
+from skills import system, timer, weather
 
-@app.route('/api/status')
-def get_status():
-    state = get_state()
-    stats = get_system_stats()
-    return jsonify({**state, **stats})
 
-@app.route('/api/clock')
-def get_clock():
-    return jsonify({
-        "time": get_time_raw(),
-        "date": get_date_raw(),
-    })
+def start(state):
+    """Runs the dashboard in the background."""
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
+    app = Flask(__name__)
 
-@app.route('/api/weather')
-def get_weather():
-    return jsonify({"weather": weather.get_weather()})
+    @app.route("/")
+    def index():
+        return render_template("index.html")
 
-@app.route('/api/reset_memory', methods=['POST'])
-def reset_memory():
-    from brain import reset_chat
-    reset_chat()
-    reset_history()
-    return jsonify({"success": True})
+    @app.route("/api/status")
+    def status():
+        return jsonify({**state.for_dashboard(), **system.stats()})
 
-if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000, debug=False)
+    @app.route("/api/clock")
+    def clock():
+        return jsonify({"time": timer.get_time_raw(), "date": timer.get_date_raw()})
+
+    @app.route("/api/weather")
+    def get_weather():
+        return jsonify({"weather": weather.get_weather()})
+
+    @app.route("/api/reset_memory", methods=["POST"])
+    def reset_memory():
+        state.clear_chat()
+        return jsonify({"success": True})
+
+    threading.Thread(
+        target=lambda: app.run(host="0.0.0.0", port=WEB_PORT, threaded=True),
+        daemon=True).start()

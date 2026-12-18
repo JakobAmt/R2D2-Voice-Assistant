@@ -50,18 +50,28 @@ Create a `.env` or edit `config.py` with your API keys:
 - ElevenLabs API key
 - OpenWeatherMap API key
 
+### Speech models
+
+```bash
+mkdir -p models && cd models
+wget https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2
+tar xjf sherpa-onnx-kws-*.tar.bz2
+wget https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
+```
+
 ### Running
 
 ```bash
 python main.py
 ```
 
-The web dashboard will be available at `http://<pi-ip>:5000`.
+This starts everything: LED, OLED, button, voice and the dashboard at `http://<pi-ip>:5000`.
+Say "Hey R2-D2" or press the button (GPIO17 to GND). Say "thanks R2" to end the chat.
 
 ## Notes
 
-- Pi 5 requires the `lgpio` pin factory for `gpiozero` — set via `GPIOZERO_PIN_FACTORY=lgpio` before any GPIO imports.
-- `main.py` and `web/server.py` run as separate processes and share state through `state.json`.
+- Pi 5 requires the `lgpio` pin factory for `gpiozero`. `main.py` sets it.
+- Run the scripts in `tools/` only while `main.py` is stopped, since they use the same pins.
 
 ## Roadmap
 

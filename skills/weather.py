@@ -13,7 +13,7 @@ def get_weather(city=None):
             "appid": OPENWEATHER_API_KEY,
             "units": "metric",
         }
-        response = requests.get(url, params=params)
+        response = requests.get(url, params=params, timeout=6)
         data = response.json()
 
         if response.status_code != 200:
